@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Receipt · Fellow Nomad</title>
+<style>
+  :root { color-scheme: light; --ink: #1d1b18; --muted: #6f6a62; --line: #e4dfd6; --paper: #fffdf9; --bg: #f3efe8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 420px; margin: 24px auto; padding: 28px 24px; background: var(--paper);
+         border-radius: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  header { text-align: center; padding-bottom: 16px; border-bottom: 1px dashed var(--line); }
+  header .logo { display: block; width: 180px; max-width: 60%; height: auto; margin: 4px auto 12px; }
+  header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  .meta { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 16px 0;
+          font-size: 13px; color: var(--muted); }
+  .meta dd { margin: 0; text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td { padding: 6px 0; vertical-align: top; }
+  td.amount { text-align: right; white-space: nowrap; padding-left: 12px; }
+  .items td { border-top: 1px solid var(--line); }
+  .sub { display: block; color: var(--muted); font-size: 13px; }
+  .discount { color: #2f7d4f; }
+  .totals td { padding: 4px 0; }
+  .grand td { font-size: 19px; font-weight: 700; border-top: 2px solid var(--ink); padding-top: 10px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+       margin: 22px 0 6px; font-weight: 600; }
+  .vat th { font-size: 12px; color: var(--muted); font-weight: 500; text-align: right; padding: 0 0 4px 8px; }
+  .vat th:first-child, .vat td:first-child { text-align: left; padding-left: 0; }
+  .vat td { text-align: right; padding: 2px 0 2px 8px; font-size: 14px; }
+  .note { margin-top: 18px; padding: 10px 12px; border-radius: 8px; background: #fbeaea; color: #8a2b2b; font-size: 14px; }
+  .note.test { background: #fff3dd; color: #7a5200; }
+  footer { margin-top: 22px; padding-top: 14px; border-top: 1px dashed var(--line); text-align: center;
+           color: var(--muted); font-size: 12px; }
+  .actions { display: flex; gap: 10px; max-width: 420px; margin: 0 auto 32px; padding: 0 12px; }
+  [hidden] { display: none !important; }
+  .actions button { flex: 1; font: inherit; font-weight: 600; padding: 12px; border-radius: 10px;
+                    border: 1px solid var(--ink); background: var(--ink); color: #fff; cursor: pointer; }
+  .actions button.secondary { background: transparent; color: var(--ink); }
+  .error { text-align: center; color: var(--muted); }
+  @media print {
+    body { background: #fff; }
+    main { box-shadow: none; margin: 0 auto; border-radius: 0; }
+    .actions { display: none; }
+  }
+</style>
+</head>
+<body>
+<main id="receipt"><p class="error">Loading receipt…</p></main>
+<div class="actions" id="actions" hidden>
+  <button type="button" id="print">Print or save as PDF</button>
+  <button type="button" id="share" class="secondary" hidden>Share</button>
+</div>
+
+<script>
+"use strict";
+
+// Business details per receipt version ("v" in the link). When something changes (address,
+// VAT number), add a new version here and in the app (CustomerReceipt.payloadVersion), and keep
+// the old entries so earlier receipts still show what was true then.
+const ISSUERS = {
+  1: {
+    name: "Fellow Nomad",
+    address: ["", ""],          // street and number, postcode and town
+    kvk: "",                    // KvK number
+    vatNumber: "",              // btw-id, e.g. NL000000000B01
+    contact: "fellownomad.nl",
+  },
+};
+
+const METHODS = { card: "Card", free: "No charge", test: "Test payment (no money)" };
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value; else node.setAttribute(key, value);
+  }
+  for (const child of children) {
+    if (child == null || child === "") continue;
+    node.append(child instanceof Node ? child : String(child));
+  }
+  return node;
+}
+
+async function unpack(fragment) {
+  let b64 = fragment.replace(/-/g, "+").replace(/_/g, "/");
+  while (b64.length % 4) b64 += "=";
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return JSON.parse(await new Response(stream).text());
+}
+
+function render(r) {
+  const issuer = ISSUERS[r.v];
+  if (!issuer) throw new Error("Unknown receipt version " + r.v);
+  const money = new Intl.NumberFormat("nl-NL", { style: "currency", currency: r.c || "EUR" });
+  const eur = (cents) => money.format(cents / 100);
+  const when = new Date(r.d);
+  const date = isNaN(when) ? r.d : when.toLocaleString("en-GB", {
+    day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit",
+  });
+
+  const main = document.getElementById("receipt");
+  main.replaceChildren();
+
+  const address = issuer.address.filter(Boolean);
+  main.append(el("header", {},
+    el("img", { class: "logo", src: "logo.svg", alt: "" }),
+    el("h1", {}, issuer.name),
+    ...address.map((line) => el("p", {}, line)),
+    issuer.kvk ? el("p", {}, "KvK " + issuer.kvk) : null,
+    issuer.vatNumber ? el("p", {}, "VAT " + issuer.vatNumber) : null,
+  ));
+
+  const meta = el("dl", { class: "meta" });
+  const addMeta = (label, value) => { if (value != null && value !== "") meta.append(el("dt", {}, label), el("dd", {}, value)); };
+  addMeta("Receipt", String(r.n));
+  addMeta("Date", date);
+  addMeta("Order", "#" + r.t);
+  main.append(meta);
+
+  const items = el("table", { class: "items" });
+  for (const [qty, name, options, unit, vat, total, discount] of r.l) {
+    const label = el("td", {}, (qty > 1 ? qty + "× " : "") + name,
+      options ? el("span", { class: "sub" }, options) : null,
+      qty > 1 ? el("span", { class: "sub" }, qty + " × " + eur(unit)) : null,
+      discount ? el("span", { class: "sub discount" }, discount) : null,
+      el("span", { class: "sub" }, vat + "% VAT"));
+    items.append(el("tr", {}, label, el("td", { class: "amount" }, eur(total))));
+  }
+  main.append(items);
+
+  const totals = el("table", { class: "totals" });
+  if (r.td) {
+    totals.append(el("tr", {}, el("td", {}, "Subtotal"), el("td", { class: "amount" }, eur(r.s))));
+    totals.append(el("tr", { class: "discount" }, el("td", {}, r.tl || "Discount"), el("td", { class: "amount" }, "−" + eur(r.td))));
+  }
+  totals.append(el("tr", { class: "grand" }, el("td", {}, "Total"), el("td", { class: "amount" }, eur(r.T))));
+  main.append(totals);
+
+  main.append(el("h2", {}, "VAT"));
+  const vat = el("table", { class: "vat" },
+    el("tr", {}, el("th", {}, "Rate"), el("th", {}, "Excl. VAT"), el("th", {}, "VAT"), el("th", {}, "Incl. VAT")));
+  for (const [rate, gross, net, tax] of r.x) {
+    vat.append(el("tr", {}, el("td", {}, rate + "%"), el("td", {}, eur(net)), el("td", {}, eur(tax)), el("td", {}, eur(gross))));
+  }
+  main.append(vat);
+
+  main.append(el("h2", {}, "Payment"));
+  const pay = el("dl", { class: "meta" });
+  pay.append(el("dt", {}, "Method"), el("dd", {}, METHODS[r.p] || r.p));
+  // The SumUp transaction code: staff search for it (or the receipt number) to find a payment for a refund.
+  if (r.tc) pay.append(el("dt", {}, "SumUp transaction"), el("dd", {}, r.tc));
+  main.append(pay);
+
+  if (r.p === "test") main.append(el("p", { class: "note test" }, "This was a test payment. No money was charged."));
+  if (r.r) {
+    const on = r.rd ? new Date(r.rd).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "";
+    main.append(el("p", { class: "note" }, "Refunded " + eur(r.r) + (on ? " on " + on : "") + "."));
+  }
+
+  main.append(el("footer", {}, "Thank you for visiting!", issuer.contact ? el("br") : null, issuer.contact || null));
+  document.title = "Receipt " + r.n + " · " + issuer.name;
+}
+
+async function main() {
+  const fragment = location.hash.slice(1);
+  const box = document.getElementById("receipt");
+  if (!fragment) {
+    box.replaceChildren(el("p", { class: "error" }, "Scan the QR code at the counter to see your receipt."));
+    return;
+  }
+  try {
+    render(await unpack(fragment));
+  } catch (error) {
+    box.replaceChildren(el("p", { class: "error" }, "This receipt link could not be read. Please ask at the counter."));
+    console.error(error);
+    return;
+  }
+  document.getElementById("actions").hidden = false;
+  document.getElementById("print").addEventListener("click", () => window.print());
+  if (navigator.share) {
+    const share = document.getElementById("share");
+    share.hidden = false;
+    share.addEventListener("click", () => navigator.share({ title: document.title, url: location.href }).catch(() => {}));
+  }
+}
+
+// A new link in the same tab only changes the part after "#": start again with it.
+window.addEventListener("hashchange", () => location.reload());
+main();
+</script>
+</body>
+</html>
