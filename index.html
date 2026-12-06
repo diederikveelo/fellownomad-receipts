@@ -66,12 +66,15 @@
 const ISSUERS = {
   1: {
     name: "Fellow Nomad",
-    address: ["", ""],          // street and number, postcode and town
-    kvk: "",                    // KvK number
-    vatNumber: "",              // btw-id, e.g. NL000000000B01
-    contact: "fellownomad.nl",
+    legalName: "Bureau Puk",    // Fellow Nomad is a trade name of this business
+    address: ["Bloemendaal 17", "1141 VC Monnickendam"],
+    kvk: "58667245",
+    vatNumber: "NL002052122B66",
+    contact: "hello@fellownomad.nl",
   },
 };
+// Version 2 only changes the link: a receipt code ("k") instead of the running receipt and order numbers.
+ISSUERS[2] = ISSUERS[1];
 
 const METHODS = { card: "Card", free: "No charge", test: "Test payment (no money)" };
 
@@ -112,6 +115,7 @@ function render(r) {
   main.append(el("header", {},
     el("img", { class: "logo", src: "logo.svg", alt: "" }),
     el("h1", {}, issuer.name),
+    issuer.legalName ? el("p", {}, "Trade name of " + issuer.legalName) : null,
     ...address.map((line) => el("p", {}, line)),
     issuer.kvk ? el("p", {}, "KvK " + issuer.kvk) : null,
     issuer.vatNumber ? el("p", {}, "VAT " + issuer.vatNumber) : null,
@@ -119,9 +123,10 @@ function render(r) {
 
   const meta = el("dl", { class: "meta" });
   const addMeta = (label, value) => { if (value != null && value !== "") meta.append(el("dt", {}, label), el("dd", {}, value)); };
-  addMeta("Receipt", String(r.n));
+  const receiptID = r.k || (r.n != null ? String(r.n) : "");
+  addMeta("Receipt", receiptID);
   addMeta("Date", date);
-  addMeta("Order", "#" + r.t);
+  if (r.t != null) addMeta("Order", "#" + r.t);
   main.append(meta);
 
   const items = el("table", { class: "items" });
@@ -154,7 +159,7 @@ function render(r) {
   main.append(el("h2", {}, "Payment"));
   const pay = el("dl", { class: "meta" });
   pay.append(el("dt", {}, "Method"), el("dd", {}, METHODS[r.p] || r.p));
-  // The SumUp transaction code: staff search for it (or the receipt number) to find a payment for a refund.
+  // The SumUp transaction code: staff search for it (or the receipt code) to find a payment for a refund.
   if (r.tc) pay.append(el("dt", {}, "SumUp transaction"), el("dd", {}, r.tc));
   main.append(pay);
 
@@ -165,7 +170,7 @@ function render(r) {
   }
 
   main.append(el("footer", {}, "Thank you for visiting!", issuer.contact ? el("br") : null, issuer.contact || null));
-  document.title = "Receipt " + r.n + " · " + issuer.name;
+  document.title = "Receipt " + receiptID + " · " + issuer.name;
 }
 
 async function main() {
